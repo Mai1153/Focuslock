@@ -78,8 +78,36 @@ Thread.detachNewThread {
 
 lock.lock(); applyHosts(force: true); lock.unlock()
 
-// Hinweisseite für gesperrte Tabs (http://127.0.0.1:47373/?n=Name)
-Thread.detachNewThread { LocalHTTP.serve(port: UInt16(env["FOCUSLOCK_PORT"] ?? "") ?? LocalHTTP.defaultPort) }
+// Entsperr-Seite für gesperrte Tabs (http://127.0.0.1:47373/?n=Name)
+let httpPort = UInt16(env["FOCUSLOCK_PORT"] ?? "") ?? LocalHTTP.defaultPort
+func handleHTTP(_ q: HTTPRequest) -> HTTPResponse {
+    // Nur Anfragen an 127.0.0.1:Port (Schutz vor DNS-Rebinding) und – bei POST – nur aus unserer eigenen Seite.
+    let host = q.headers["host"] ?? ""
+    guard host == "127.0.0.1:\(httpPort)" || host == "localhost:\(httpPort)" else { return HTTPResponse(status: 403, html: "Forbidden") }
+    lock.lock(); defer { lock.unlock() }
+    let now = engine.clock(Date().timeIntervalSince1970)
+    engine.rollover(now)
+    func rule(_ id: String?) -> Rule? { engine.state.rules.first { $0.id == id } }
+    switch (q.method, q.path) {
+    case ("GET", "/"):
+        return HTTPResponse(html: GatePage.html)
+    case ("GET", "/api/rules"):
+        return .json(engine.state.rules.filter { $0.enabled }.map { engine.info($0, now: now) })
+    case ("GET", "/api/info"):
+        guard let r = rule(q.query["r"]) else { return .json(["error": AnyCodable("not found")], status: 404) }
+        return .json(engine.info(r, now: now))
+    case ("POST", "/api/grant"):
+        guard q.headers["x-focuslock"] == "1" else { return .json(["error": AnyCodable("forbidden")], status: 403) }
+        if let o = q.headers["origin"], o != "http://127.0.0.1:\(httpPort)" { return .json(["error": AnyCodable("forbidden")], status: 403) }
+        guard let r = rule(q.query["r"]) else { return .json(["error": AnyCodable("not found")], status: 404) }
+        let res = engine.grant(ruleIds: [r.id], now: now)
+        applyHosts(); saveIfChanged()
+        return .json(["ok": AnyCodable(res.ok), "error": AnyCodable(res.error ?? "")])
+    default:
+        return HTTPResponse(status: 404, html: "Not found")
+    }
+}
+Thread.detachNewThread { LocalHTTP.serve(port: httpPort, handler: handleHTTP) }
 
 UnixSocket.serve(path: sockPath) { req in
     lock.lock(); defer { lock.unlock() }

@@ -13,6 +13,7 @@ Jeder Push auf `main` baut die App auf GitHub (macOS, universal: Apple Silicon +
 4. Beim ersten Messen fragt macOS nach **Automation** (Browser steuern) – erlauben.
 
 ## Funktionen
+- **Netzwerk-Sperre + Entsperr-Seite:** Seiten mit Limit sind per Hosts-Datei gesperrt – die echte Seite lädt nie. Safari/Chromium-Tabs werden automatisch auf `http://127.0.0.1:47373/?r=…` umgeleitet; dort gibt es „OK, entsperren“. In anderen Browsern (Search, Firefox …) öffnest du diese Adresse selbst oder nutzt das Fenster der App. Entsperren startet einen Besuch: die Hosts-Sperre fällt, und nach 60 s ohne Nutzung wird wieder gesperrt.
 - **Bestätigungsfenster:** Bei Seiten mit Limit erscheint vor jeder Öffnung ein Fenster („Öffnung 2 von 5 · 3 von 5 Minuten übrig“) mit **OK, entsperren** (optional mit Wartezeit-Countdown). Erst dann zählen Öffnung und Nutzungszeit. Wer länger als 60 s weg war, bestätigt neu.
 - **Zeitfenster** pro Wochentag (auch über Mitternacht), z. B. Mo–Fr 22–07 Uhr.
 - **Tageslimit** (z. B. 10 min), danach bis Mitternacht gesperrt.

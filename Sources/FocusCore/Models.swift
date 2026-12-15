@@ -58,7 +58,7 @@ public struct UnlockState: Codable, Equatable {
     public init() {}
 }
 
-public enum BlockReason: String, Codable { case schedule, time, opens, appOffline }
+public enum BlockReason: String, Codable { case schedule, time, opens, appOffline, gate }
 
 public struct BlockInfo: Codable, Equatable {
     public var reason: BlockReason
@@ -115,4 +115,13 @@ public struct Response: Codable {
     public var blocked: [String]?       // Antwort auf "tick": Regeln, die jetzt gesperrt sind
     public var gate: [String]?          // Antwort auf "tick": Regeln, die erst bestätigt werden müssen
     public init(ok: Bool, error: String? = nil) { self.ok = ok; self.error = error }
+}
+
+/// Kleiner Helfer, um gemischte JSON-Antworten zu schreiben.
+public struct AnyCodable: Encodable, ExpressibleByStringLiteral, ExpressibleByBooleanLiteral {
+    private let value: Encodable
+    public init(_ v: Encodable) { value = v }
+    public init(stringLiteral s: String) { value = s }
+    public init(booleanLiteral b: Bool) { value = b }
+    public func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
 }

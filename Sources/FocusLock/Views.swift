@@ -38,7 +38,7 @@ struct MenuView: View {
     func statusText(_ r: Rule, _ s: PublicState) -> String {
         if !r.enabled { return "aus" }
         if let b = s.blocked[r.id] {
-            switch b.reason { case .schedule: return "Zeitsperre"; case .time: return "Limit erreicht"; case .opens: return "Öffnungen aufgebraucht"; case .appOffline: return "App aus" }
+            switch b.reason { case .schedule: return "Zeitsperre"; case .time: return "Limit erreicht"; case .opens: return "Öffnungen aufgebraucht"; case .appOffline: return "App aus"; case .gate: return "gesperrt (OK nötig)" }
         }
         let u = s.usage.rules[r.id]
         if let dm = r.dailyMinutes { return "\(Int((u?.seconds ?? 0) / 60)) / \(Int(dm)) min" }
@@ -342,7 +342,7 @@ struct AboutView: View {
             Text("So funktioniert FocusLock").font(.headline)
             Text("• Sperren gelten systemweit für alle Browser (über die Hosts-Datei; ein Hintergrunddienst stellt sie alle 5 Sekunden wieder her).")
             Text("• Zeit-Limits und Öffnungen misst diese App über den vordersten Tab von Safari, Chrome, Brave, Edge, Arc, Vivaldi, Opera und Search. Beim ersten Mal fragt macOS nach der Automations-Erlaubnis.")
-            Text("• Bei Limits erscheint vor jeder Öffnung ein Fenster „OK, entsperren“ – erst dann zählen Öffnung und Zeit. Wer länger als 60 Sekunden weg war, bestätigt erneut.")
+            Text("• Seiten mit Limit sind im Netzwerk gesperrt – die echte Seite lädt gar nicht. Du landest auf einer Entsperr-Seite (http://127.0.0.1:47373) mit „OK, entsperren“; erst dann zählen Öffnung und Zeit. Wer länger als 60 Sekunden weg war, bestätigt erneut. Die Entsperr-Seite funktioniert in jedem Browser, auch Firefox.")
             Text("• Läuft die App nicht, sind Regeln mit Limits nach ca. 90 Sekunden gesperrt.")
             Text("• Firefox & Co. haben keinen Tab-Zugriff: dort wirken Zeitpläne, aber keine Limits.")
             Text("• DNS-über-HTTPS im Browser („Sicheres DNS”) umgeht die Hosts-Datei – bitte ausschalten.")

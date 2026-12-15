@@ -12,8 +12,6 @@ struct Prompt: Equatable {
     var bundleID: String
     var lines: [String]
     var delay: Int
-    /// Adresse des Tabs vor der Sperre; Tab steht währenddessen auf about:blank, damit nichts im Hintergrund läuft.
-    var originalURL: String? = nil
 }
 
 @MainActor
@@ -109,10 +107,7 @@ final class Store: ObservableObject {
             let r = await call(q)
             prompt = nil
             if r?.ok == true {
-                if let u = p.originalURL, Browsers.canRedirect(p.bundleID) {
-                    let b = p.bundleID
-                    Task.detached { Browsers.redirectFrontTab(bundleID: b, to: u) }
-                }
+                show("Entsperrt – lade die Seite neu (⌘R).")
                 await refresh()
             } else { show(r?.error ?? "Nicht möglich.", error: true) }
         }
@@ -139,6 +134,7 @@ final class Store: ObservableObject {
         if Date().timeIntervalSince(lastRefresh) > 3 { Task { await refresh() } }
         guard reachable, !tickBusy else { return }
         let rules = state?.rules ?? []
+        let activeSessions: [String: Double] = (state?.usage.rules ?? [:]).mapValues { $0.lastSeen }
         tickBusy = true
         Task.detached { [weak self] in
             let front = Browsers.frontmost()
@@ -163,6 +159,14 @@ final class Store: ObservableObject {
                 }
             case .notBrowser: break
             }
+            // Firefox & Co.: URL unlesbar → laufende Besuche am Leben halten, solange der Browser vorn ist.
+            if ids.isEmpty, let fa = frontApp, Browsers.unmeasurable.contains(fa) {
+                let now = Date().timeIntervalSince1970
+                ids = rules.filter { r in
+                    guard let u = activeSessions[r.id] else { return false }
+                    return u > 0 && now - u <= Engine.sessionGrace
+                }.map { $0.id }
+            }
             var q = Request(cmd: ids.isEmpty ? "heartbeat" : "tick"); q.ruleIds = ids
             let resp = UnixSocket.send(q)
             await MainActor.run {
@@ -184,10 +188,10 @@ final class Store: ObservableObject {
         if let p = prompt {
             promptHidden = !(frontApp == p.bundleID || frontApp == Bundle.main.bundleIdentifier)
             if !promptHidden { PanelController.shared.reposition(bundleID: p.bundleID) }
-            // Nutzer ist woanders hin navigiert → Fenster schließen. Leere/Sperrseite zählt nicht (steht absichtlich da).
-            if frontApp != Bundle.main.bundleIdentifier, let u = pageURL, !u.hasPrefix("about:"), !u.hasPrefix("http://127.0.0.1:\(LocalHTTP.defaultPort)") {
+            // Nutzer ist woanders hin navigiert → Fenster schließen.
+            if frontApp != Bundle.main.bundleIdentifier, pageURL != nil {
                 if !ids.contains(p.ruleId) { prompt = nil; promptHidden = false }
-                else if p.kind == .gate && p.originalURL == nil && !gate.contains(p.ruleId) { prompt = nil; promptHidden = false }
+                else if p.kind == .gate && !gate.contains(p.ruleId) { prompt = nil; promptHidden = false }
             }
         }
         guard prompt == nil, let b = bundle else { return }
@@ -195,22 +199,20 @@ final class Store: ObservableObject {
         let now = Date()
         func ready(_ id: String) -> Bool { (cooldown[id] ?? .distantPast) < now }
 
-        if let id = kick.first(where: ready), let rule = rules.first(where: { $0.id == id }) {
-            cooldown[id] = now.addingTimeInterval(5)
-            if Browsers.canRedirect(b) {
-                let url = Blocked.url(name: rule.name)
-                Task.detached { Browsers.redirectFrontTab(bundleID: b, to: url) }
-            } else {
-                prompt = Prompt(kind: .blocked, ruleId: id, ruleName: rule.name, bundleID: b, lines: [blockedText(for: id)], delay: 0)
-            }
-        } else if let id = gate.first(where: ready), let rule = rules.first(where: { $0.id == id }) {
-            var p = Prompt(kind: .gate, ruleId: id, ruleName: rule.name, bundleID: b, lines: gateLines(rule), delay: rule.delaySeconds ?? 0)
-            // Seite anhalten: Tab auf eine leere Seite setzen (Video/Ton stoppt); OK stellt die Adresse wieder her.
-            if Browsers.canRedirect(b), let u = pageURL {
-                p.originalURL = u
-                Task.detached { Browsers.redirectFrontTab(bundleID: b, to: "about:blank") }
-            }
-            prompt = p
+        // Die Seite selbst ist im Netz gesperrt. Safari/Chromium-Tabs leiten wir auf die Entsperr-Seite um,
+        // bei allen anderen Browsern (z. B. Search) legt sich ein Fenster über die Fehlerseite.
+        let target = kick.first(where: ready) ?? gate.first(where: ready)
+        guard let id = target, let rule = rules.first(where: { $0.id == id }) else { return }
+        let isKick = kick.contains(id)
+        cooldown[id] = now.addingTimeInterval(5)
+        if Browsers.canRedirect(b), let u = pageURL {
+            let url = Blocked.url(ruleId: id, target: u)
+            Task.detached { Browsers.redirectFrontTab(bundleID: b, to: url) }
+        } else if isKick {
+            prompt = Prompt(kind: .blocked, ruleId: id, ruleName: rule.name, bundleID: b, lines: [blockedText(for: id)], delay: 0)
+            promptHidden = false
+        } else {
+            prompt = Prompt(kind: .gate, ruleId: id, ruleName: rule.name, bundleID: b, lines: gateLines(rule), delay: rule.delaySeconds ?? 0)
             promptHidden = false
         }
     }
@@ -233,6 +235,7 @@ final class Store: ObservableObject {
         case .time: return "Tageslimit aufgebraucht – morgen wieder"
         case .opens: return "Alle Öffnungen für heute verbraucht – morgen wieder"
         case .appOffline: return "Gesperrt, weil FocusLock nicht lief"
+        case .gate: return "Bestätigung nötig"
         }
     }
 }
@@ -248,12 +251,12 @@ enum Fmt {
     }
 }
 
-/// Die Hinweisseite liefert der Daemon auf 127.0.0.1 aus (file:// würde Safari an den Finder geben).
+/// Die Entsperr-Seite liefert der Daemon auf 127.0.0.1 aus (file:// würde Safari an den Finder geben).
 enum Blocked {
-    static func url(name: String) -> String {
+    static func url(ruleId: String, target: String) -> String {
         var c = URLComponents()
         c.scheme = "http"; c.host = "127.0.0.1"; c.port = Int(LocalHTTP.defaultPort); c.path = "/"
-        c.queryItems = [URLQueryItem(name: "n", value: name)]
+        c.queryItems = [URLQueryItem(name: "r", value: ruleId), URLQueryItem(name: "t", value: target)]
         return c.url?.absoluteString ?? "about:blank"
     }
 }

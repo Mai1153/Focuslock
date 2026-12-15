@@ -99,20 +99,51 @@ public enum UnixSocket {
     }
 }
 
-/// Winziger HTTP-Server nur für 127.0.0.1: zeigt die „Gesperrt“-Seite (Safari öffnet file://-Links im Finder).
+public struct HTTPRequest {
+    public var method: String
+    public var path: String
+    public var query: [String: String]
+    public var headers: [String: String]   // Schlüssel kleingeschrieben
+}
+
+public struct HTTPResponse {
+    public var status: Int
+    public var contentType: String
+    public var body: Data
+    public init(status: Int = 200, contentType: String = "text/html; charset=utf-8", body: Data) {
+        self.status = status; self.contentType = contentType; self.body = body
+    }
+    public init(status: Int = 200, html: String) { self.init(status: status, body: Data(html.utf8)) }
+    public static func json<T: Encodable>(_ v: T, status: Int = 200) -> HTTPResponse {
+        HTTPResponse(status: status, contentType: "application/json; charset=utf-8", body: (try? JSONEncoder().encode(v)) ?? Data("{}".utf8))
+    }
+}
+
+/// Winziger HTTP-Server nur für 127.0.0.1: liefert die Entsperr-Seite (Safari öffnet file://-Links im Finder).
 public enum LocalHTTP {
     public static let defaultPort: UInt16 = 47373
 
-    public static let page = """
-    <!doctype html><html lang="de"><head><meta charset="utf-8"><title>Gesperrt – FocusLock</title>
-    <meta name="viewport" content="width=device-width"><style>
-    body{font:16px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;background:#f6f6fb;color:#1b1b2f;text-align:center}
-    @media(prefers-color-scheme:dark){body{background:#0f0f1a;color:#ececf7}}h1{font-size:28px;margin:.2em}p{opacity:.7}.i{font-size:56px}</style></head>
-    <body><div><div class="i">🔒</div><h1>Gesperrt</h1><p id="t">Diese Seite ist gerade gesperrt.</p></div>
-    <script>var n=new URLSearchParams(location.search).get('n');if(n)document.getElementById('t').textContent=n+' ist gerade gesperrt.'</script></body></html>
-    """
+    static func parse(_ raw: [UInt8]) -> HTTPRequest? {
+        guard let text = String(bytes: raw, encoding: .utf8) else { return nil }
+        let lines = text.components(separatedBy: "\r\n")
+        let first = lines[0].split(separator: " ")
+        guard first.count >= 2 else { return nil }
+        let target = String(first[1])
+        var path = target; var query: [String: String] = [:]
+        if let i = target.firstIndex(of: "?") {
+            path = String(target[..<i])
+            var c = URLComponents(); c.query = String(target[target.index(after: i)...])
+            for item in c.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        }
+        var headers: [String: String] = [:]
+        for l in lines.dropFirst() {
+            guard let i = l.firstIndex(of: ":") else { continue }
+            headers[l[..<i].lowercased()] = l[l.index(after: i)...].trimmingCharacters(in: .whitespaces)
+        }
+        return HTTPRequest(method: String(first[0]), path: path, query: query, headers: headers)
+    }
 
-    public static func serve(port: UInt16) {
+    public static func serve(port: UInt16, handler: @escaping (HTTPRequest) -> HTTPResponse) {
         #if os(Linux)
         let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
         #else
@@ -128,19 +159,26 @@ public enum LocalHTTP {
         let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         guard rc == 0 else { close(fd); return }
         listen(fd, 16)
-        let body = Array(page.utf8)
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
-        let response = Array(head.utf8) + body
         while true {
             let c = accept(fd, nil, nil)
             if c < 0 { continue }
             var tv = timeval(tv_sec: 2, tv_usec: 0)
             setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-            var buf = [UInt8](repeating: 0, count: 2048)
-            _ = read(c, &buf, buf.count)
+            var raw = [UInt8](); var buf = [UInt8](repeating: 0, count: 4096)
+            while raw.count < 32768 {
+                let n = read(c, &buf, buf.count)
+                if n <= 0 { break }
+                raw.append(contentsOf: buf[0..<n])
+                if raw.count >= 4, raw.suffix(4) == [13, 10, 13, 10] { break }
+                if let r = String(bytes: raw, encoding: .utf8), r.contains("\r\n\r\n") { break }
+            }
+            let res: HTTPResponse = parse(raw).map(handler) ?? HTTPResponse(status: 400, html: "Bad request")
+            let reason = res.status == 200 ? "OK" : (res.status == 403 ? "Forbidden" : (res.status == 404 ? "Not Found" : "Error"))
+            let head = "HTTP/1.1 \(res.status) \(reason)\r\nContent-Type: \(res.contentType)\r\nContent-Length: \(res.body.count)\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n"
+            let out = Array(head.utf8) + Array(res.body)
             var off = 0
-            while off < response.count {
-                let n = response.withUnsafeBufferPointer { write(c, $0.baseAddress! + off, response.count - off) }
+            while off < out.count {
+                let n = out.withUnsafeBufferPointer { write(c, $0.baseAddress! + off, out.count - off) }
                 if n <= 0 { break }
                 off += n
             }

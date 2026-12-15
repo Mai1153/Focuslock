@@ -56,6 +56,8 @@ public final class Engine {
         if (r.dailyMinutes != nil || r.maxOpens != nil) && !appOnline(now) {
             return BlockInfo(reason: .appOffline, until: nil)
         }
+        // Seiten mit Limit sind im Netz gesperrt, bis der Nutzer auf der Entsperr-Seite bestätigt hat.
+        if Engine.isGated(r) && !sessionActive(r, now: now) { return BlockInfo(reason: .gate, until: nil) }
         return nil
     }
 
@@ -95,8 +97,8 @@ public final class Engine {
                 u.seconds += min(1.5, max(0, now - u.lastSeen))
                 u.lastSeen = now
                 state.usage.rules[id] = u
-                if status(r, now: now) != nil { out.kick.append(id) }
-            } else if status(r, now: now) != nil {
+                if let s = status(r, now: now), s.reason != .gate { out.kick.append(id) }
+            } else if let s = status(r, now: now), s.reason != .gate {
                 out.kick.append(id)
             } else {
                 out.gate.append(id)
@@ -111,8 +113,16 @@ public final class Engine {
         for id in ruleIds {
             guard let r = state.rules.first(where: { $0.id == id }), r.enabled else { continue }
             if sessionActive(r, now: now) { continue }
-            if let s = status(r, now: now) {
-                return Response(ok: false, error: "\(r.name) ist gesperrt (\(s.reason.rawValue)).")
+            if let s = status(r, now: now), s.reason != .gate {
+                let why: String
+                switch s.reason {
+                case .schedule: why = "zu dieser Zeit gesperrt"
+                case .time: why = "Tageslimit aufgebraucht"
+                case .opens: why = "alle Öffnungen für heute verbraucht"
+                case .appOffline: why = "die FocusLock-App läuft nicht – bitte starten"
+                case .gate: why = ""
+                }
+                return Response(ok: false, error: "\(r.name): \(why).")
             }
             var u = state.usage.rules[id] ?? RuleUsage()
             u.opens += 1; u.sessionStart = now; u.lastSeen = now
@@ -214,6 +224,25 @@ public final class Engine {
     }
 
     // MARK: Hilfsfunktionen
+    public struct RuleInfo: Codable {
+        public var id: String; public var name: String
+        public var state: String          // "gate" | "blocked" | "open"
+        public var reason: String?
+        public var until: Double?
+        public var opensUsed: Int; public var opensMax: Int?
+        public var minUsed: Int; public var minMax: Double?
+        public var delay: Int
+    }
+
+    public func info(_ r: Rule, now: Double) -> RuleInfo {
+        let u = state.usage.rules[r.id]
+        let st = r.enabled ? status(r, now: now) : nil
+        let stateName = !r.enabled ? "open" : (st == nil ? "open" : (st!.reason == .gate ? "gate" : "blocked"))
+        return RuleInfo(id: r.id, name: r.name, state: stateName, reason: st?.reason.rawValue, until: st?.until,
+                        opensUsed: u?.opens ?? 0, opensMax: r.maxOpens, minUsed: Int((u?.seconds ?? 0) / 60),
+                        minMax: r.dailyMinutes, delay: r.delaySeconds ?? 0)
+    }
+
     public func publicState(now: Double) -> PublicState {
         rollover(now)
         let u = state.unlock

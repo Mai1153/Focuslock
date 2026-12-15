@@ -81,6 +81,7 @@ struct GateView: View {
                 Text("\(prompt.ruleName) ist gerade gesperrt.")
             }
             ForEach(prompt.lines, id: \.self) { Text($0).foregroundColor(.secondary) }
+            if prompt.kind == .gate { Text("Nach „OK, entsperren“ die Seite neu laden (⌘R).").font(.caption).foregroundColor(.secondary) }
             if prompt.kind == .gate && remaining > 0 {
                 Text("\(remaining)").font(.system(size: 34, weight: .bold, design: .rounded)).monospacedDigit().foregroundColor(.accentColor)
             }

@@ -68,7 +68,7 @@ final class EngineTests: XCTestCase {
         e.heartbeat(now + 100)
         XCTAssertFalse(e.grant(ruleIds: ["a"], now: now + 100).ok, "kein neuer Besuch nach Limit")
         e.rollover(t(15, 8)); e.heartbeat(t(15, 8))
-        XCTAssertNil(e.status(e.state.rules[0], now: t(15, 8)))
+        XCTAssertEqual(e.status(e.state.rules[0], now: t(15, 8))?.reason, .gate, "neuer Tag: wieder bestätigen")
     }
 
     func testOpensNeedConfirmation() {
@@ -91,6 +91,18 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(e.blockedHosts(now: now + 100).contains("reddit.com"))
     }
 
+    func testGatedRuleIsBlockedInNetworkUntilGranted() {
+        let e = engine([Rule(id: "a", name: "YT", domains: ["youtube.com"], dailyMinutes: 5, maxOpens: 5)])
+        let now = t(14, 12)
+        XCTAssertTrue(e.blockedHosts(now: now).contains("youtube.com"), "ohne Bestätigung im Netz gesperrt")
+        XCTAssertEqual(e.info(e.state.rules[0], now: now).state, "gate")
+        XCTAssertTrue(e.grant(ruleIds: ["a"], now: now).ok)
+        XCTAssertTrue(e.blockedHosts(now: now + 1).isEmpty, "nach OK frei")
+        XCTAssertEqual(e.info(e.state.rules[0], now: now + 1).state, "open")
+        e.heartbeat(now + 100)
+        XCTAssertTrue(e.blockedHosts(now: now + 100).contains("youtube.com"), "nach dem Besuch wieder gesperrt")
+    }
+
     func testScheduleOnlyRuleHasNoGate() {
         let e = engine([Rule(id: "a", name: "N", domains: ["x.com"], schedules: night)])
         XCTAssertTrue(e.tick(ruleIds: ["a"], now: t(14, 12)).gate.isEmpty)
@@ -100,7 +112,7 @@ final class EngineTests: XCTestCase {
     func testAppOfflineFailClosed() {
         let e = engine([Rule(id: "a", name: "R", domains: ["reddit.com"], dailyMinutes: 10),
                         Rule(id: "b", name: "Nur Zeitplan", domains: ["x.com"], schedules: night)], now: t(14, 12))
-        XCTAssertNil(e.status(e.state.rules[0], now: t(14, 12, 1)))
+        XCTAssertEqual(e.status(e.state.rules[0], now: t(14, 12, 1))?.reason, .gate)
         XCTAssertEqual(e.status(e.state.rules[0], now: t(14, 12, 3))?.reason, .appOffline)
         XCTAssertNil(e.status(e.state.rules[1], now: t(14, 12, 3)), "ohne Limits keine App nötig")
     }
