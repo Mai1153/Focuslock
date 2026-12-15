@@ -34,8 +34,14 @@ if (q.get('mode') === 'gate') {
   }
   go.onclick = async () => {
     go.disabled = true;
-    const r = await chrome.runtime.sendMessage({ type: 'passGate', target });
-    if (r && r.ok) location.replace(target); else if (r && r.blockUrl) location.replace(r.blockUrl); else go.disabled = false;
+    let r = null, err = '';
+    try { r = await chrome.runtime.sendMessage({ type: 'passGate', target }); } catch (e) { err = String(e && e.message || e); }
+    if (r && r.ok) { try { location.replace(target); } catch (e) { location.href = target; } return; }
+    if (r && r.blockUrl) { location.replace(r.blockUrl); return; }
+    go.disabled = false;
+    let m = document.getElementById('err');
+    if (!m) { m = document.createElement('p'); m.id = 'err'; m.className = 'err'; root.appendChild(m); }
+    m.textContent = 'Entsperren fehlgeschlagen: ' + ((r && r.error) || err || 'keine Antwort der Erweiterung') + '. Bitte Erweiterung neu laden.';
   };
 } else {
   const reason = q.get('reason');

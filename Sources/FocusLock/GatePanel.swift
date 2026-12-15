@@ -1,33 +1,61 @@
 import AppKit
 import SwiftUI
 
-/// Schwebendes Fenster über dem Browser (auch über Vollbild), das den Browser nicht in den Hintergrund holt.
+final class OverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+/// Deckt das Browserfenster komplett ab (auch über Vollbild), ohne den Browser in den Hintergrund zu holen.
 @MainActor
 final class PanelController {
     static let shared = PanelController()
     private var panel: NSPanel?
 
+    /// Fenster des Browsers (oben links = Ursprung bei CG, unten links bei AppKit).
+    private func browserFrame(bundleID: String) -> NSRect {
+        let screen = NSScreen.main?.frame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let primary = NSScreen.screens.first else { return screen }
+        for w in list {
+            guard (w[kCGWindowOwnerPID as String] as? Int32) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
+                  let dict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  r.width > 300, r.height > 200 else { continue }
+            return NSRect(x: r.origin.x, y: primary.frame.height - r.origin.y - r.height, width: r.width, height: r.height)
+        }
+        return screen
+    }
+
     func present(_ p: Prompt?, store: Store) {
         panel?.orderOut(nil)
         panel = nil
         guard let p = p else { return }
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
-                            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        let panel = OverlayPanel(contentRect: browserFrame(bundleID: p.bundleID),
+                                 styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
+        panel.isOpaque = true
+        panel.backgroundColor = .windowBackgroundColor
+        panel.hasShadow = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = NSHostingView(rootView: GateView(prompt: p, store: store))
-        panel.center()
         panel.orderFrontRegardless()
+        panel.makeKey()
         self.panel = panel
+    }
+
+    func reposition(bundleID: String) {
+        guard let panel = panel else { return }
+        let f = browserFrame(bundleID: bundleID)
+        if panel.frame != f { panel.setFrame(f, display: true) }
+    }
+
+    func setHidden(_ hidden: Bool) {
+        guard let panel = panel else { return }
+        if hidden { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
     }
 }
 
@@ -66,8 +94,9 @@ struct GateView: View {
             .controlSize(.large)
         }
         .padding(28)
-        .frame(width: 460, height: 320)
-        .background(.regularMaterial)
+        .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
         .onReceive(tick) { _ in if remaining > 0 { remaining -= 1 } }
     }
 }

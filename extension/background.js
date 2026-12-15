@@ -263,7 +263,19 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
         if (r.blockUrl) { chrome.tabs.update(sender.tab.id, { url: r.blockUrl }).catch(() => {}); delete r.blockUrl; }
         return r;
       }
-      case 'passGate': return fromExtensionPage && sender.tab ? passGate(sender.tab.id, msg.target) : { ok: false };
+      case 'passGate': {
+        // Nur unser eigener Code sendet das (Webseiten können keine Nachrichten senden). Tab notfalls anhand der Sperrseite suchen.
+        let tabId = sender.tab && sender.tab.id;
+        if (tabId === undefined) {
+          const tabs = await chrome.tabs.query({});
+          const base = chrome.runtime.getURL('block.html');
+          const hit = tabs.filter(t => t.url && t.url.startsWith(base) && t.url.includes(encodeURIComponent(msg.target || '')))
+            .sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0))[0];
+          tabId = hit && hit.id;
+        }
+        if (tabId === undefined) return { ok: false, error: 'Tab nicht gefunden' };
+        return passGate(tabId, msg.target);
+      }
       case 'closeTab': if (sender.tab) chrome.tabs.remove(sender.tab.id); return { ok: true };
       default: break;
     }

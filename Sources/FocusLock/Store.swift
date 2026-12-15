@@ -12,6 +12,8 @@ struct Prompt: Equatable {
     var bundleID: String
     var lines: [String]
     var delay: Int
+    /// Adresse des Tabs vor der Sperre; Tab steht währenddessen auf about:blank, damit nichts im Hintergrund läuft.
+    var originalURL: String? = nil
 }
 
 @MainActor
@@ -24,6 +26,7 @@ final class Store: ObservableObject {
     @Published var unmeasurableFront: String?
     @Published var automationIssue: String?
     @Published var prompt: Prompt?
+    @Published var promptHidden = false
 
     private var timer: Timer?
     private var tickBusy = false
@@ -34,6 +37,7 @@ final class Store: ObservableObject {
     func start() {
         guard timer == nil else { return }
         $prompt.removeDuplicates().sink { p in PanelController.shared.present(p, store: self) }.store(in: &bag)
+        $promptHidden.removeDuplicates().sink { h in PanelController.shared.setHidden(h) }.store(in: &bag)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.onTimer() }
         }
@@ -103,8 +107,14 @@ final class Store: ObservableObject {
         Task {
             var q = Request(cmd: "grant"); q.ruleIds = [p.ruleId]
             let r = await call(q)
-            if r?.ok == true { prompt = nil; await refresh() }
-            else { prompt = nil; show(r?.error ?? "Nicht möglich.", error: true) }
+            prompt = nil
+            if r?.ok == true {
+                if let u = p.originalURL, Browsers.canRedirect(p.bundleID) {
+                    let b = p.bundleID
+                    Task.detached { Browsers.redirectFrontTab(bundleID: b, to: u) }
+                }
+                await refresh()
+            } else { show(r?.error ?? "Nicht möglich.", error: true) }
         }
     }
 
@@ -137,9 +147,11 @@ final class Store: ObservableObject {
             var host: String?
             var bundle: String?
             var issue: String?
+            var pageURL: String?
             switch front {
             case .page(let b, let url):
                 bundle = b
+                pageURL = url
                 if let h = Browsers.host(of: url) {
                     host = h
                     ids = rules.filter { r in r.enabled && r.domains.contains { Domains.matches(host: h, domain: $0) } }.map { $0.id }
@@ -156,22 +168,27 @@ final class Store: ObservableObject {
             await MainActor.run {
                 guard let self = self else { return }
                 self.tickBusy = false
-                self.handleTick(resp, ids: ids, bundle: bundle, host: host, issue: issue, frontApp: frontApp, rules: rules)
+                self.handleTick(resp, ids: ids, bundle: bundle, host: host, pageURL: pageURL, issue: issue, frontApp: frontApp, rules: rules)
             }
         }
     }
 
-    private func handleTick(_ resp: Response?, ids: [String], bundle: String?, host: String?, issue: String?, frontApp: String?, rules: [Rule]) {
+    private func handleTick(_ resp: Response?, ids: [String], bundle: String?, host: String?, pageURL: String?, issue: String?, frontApp: String?, rules: [Rule]) {
         frontHost = host
         automationIssue = issue
         unmeasurableFront = (frontApp.map { Browsers.unmeasurable.contains($0) } ?? false) ? frontApp : nil
         guard let resp = resp else { return }
         let kick = resp.blocked ?? [], gate = resp.gate ?? []
 
-        // Fenster schließen, wenn der Nutzer die Seite verlassen hat (aber nicht, wenn FocusLock selbst vorn ist).
-        if let p = prompt, frontApp != Bundle.main.bundleIdentifier {
-            if !ids.contains(p.ruleId) { prompt = nil }
-            else if p.kind == .gate && !gate.contains(p.ruleId) { prompt = nil }
+        // Fenster nur zeigen, solange der Browser (oder FocusLock) vorn ist.
+        if let p = prompt {
+            promptHidden = !(frontApp == p.bundleID || frontApp == Bundle.main.bundleIdentifier)
+            if !promptHidden { PanelController.shared.reposition(bundleID: p.bundleID) }
+            // Nutzer ist woanders hin navigiert → Fenster schließen. Leere/Sperrseite zählt nicht (steht absichtlich da).
+            if frontApp != Bundle.main.bundleIdentifier, let u = pageURL, !u.hasPrefix("about:"), !u.hasPrefix("http://127.0.0.1:\(LocalHTTP.defaultPort)") {
+                if !ids.contains(p.ruleId) { prompt = nil; promptHidden = false }
+                else if p.kind == .gate && p.originalURL == nil && !gate.contains(p.ruleId) { prompt = nil; promptHidden = false }
+            }
         }
         guard prompt == nil, let b = bundle else { return }
 
@@ -187,7 +204,14 @@ final class Store: ObservableObject {
                 prompt = Prompt(kind: .blocked, ruleId: id, ruleName: rule.name, bundleID: b, lines: [blockedText(for: id)], delay: 0)
             }
         } else if let id = gate.first(where: ready), let rule = rules.first(where: { $0.id == id }) {
-            prompt = Prompt(kind: .gate, ruleId: id, ruleName: rule.name, bundleID: b, lines: gateLines(rule), delay: rule.delaySeconds ?? 0)
+            var p = Prompt(kind: .gate, ruleId: id, ruleName: rule.name, bundleID: b, lines: gateLines(rule), delay: rule.delaySeconds ?? 0)
+            // Seite anhalten: Tab auf eine leere Seite setzen (Video/Ton stoppt); OK stellt die Adresse wieder her.
+            if Browsers.canRedirect(b), let u = pageURL {
+                p.originalURL = u
+                Task.detached { Browsers.redirectFrontTab(bundleID: b, to: "about:blank") }
+            }
+            prompt = p
+            promptHidden = false
         }
     }
 
