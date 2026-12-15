@@ -3,8 +3,8 @@
 Eine ScreenZen-artige App für den Mac, die **in allen Browsern** Webseiten sperrt – nach Uhrzeit, Tageslimit und Anzahl der Öffnungen – und schwer zu umgehen ist.
 
 ## Download
-Jeder Push auf `main` baut die App auf GitHub (macOS, universal: Apple Silicon + Intel):
-**[Releases › „FocusLock (neuester Build)"](../../releases/latest)** → `FocusLock-macOS.zip`
+Jeder Push auf `main` baut die App auf GitHub (macOS, universal: Apple Silicon + Intel) und veröffentlicht ein **neues Release** `v1.0.N`:
+**[Neuestes Release](../../releases/latest)** → `FocusLock-macOS.zip` · [alle Versionen](../../releases)
 
 1. ZIP entpacken, `FocusLock.app` nach *Programme* ziehen.
 2. Erster Start: **Rechtsklick › Öffnen** (die App ist ad-hoc signiert, nicht notarisiert).

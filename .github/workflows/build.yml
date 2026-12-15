@@ -30,10 +30,14 @@ jobs:
           exit $rc
       - uses: actions/upload-artifact@v4
         with: { name: FocusLock-macOS, path: build/FocusLock-macOS.zip }
-      - name: Release "latest" veröffentlichen
+      - name: Neues Release für diese Version veröffentlichen
         if: github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
+          TAG="v1.0.${{ github.run_number }}"
+          MSG=$(git log -1 --pretty=%s)
+          gh release create "$TAG" build/FocusLock-macOS.zip --target "$GITHUB_SHA" --latest \
+            --title "FocusLock $TAG" \
+            --notes "$MSG"$'\n\n'"Erster Start: Rechtsklick › Öffnen (ad-hoc signiert). Danach „Schutz installieren“ erneut klicken, damit der Dienst aktualisiert wird."
+          # altes Sammel-Release "latest" (frühere Builds) entfernen
           gh release delete latest --cleanup-tag -y || true
-          gh release create latest build/FocusLock-macOS.zip --title "FocusLock (neuester Build)" \
-            --notes "Automatischer Build von $GITHUB_SHA. Erster Start: Rechtsklick › Öffnen (ad-hoc signiert)."
