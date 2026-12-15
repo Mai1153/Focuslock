@@ -13,10 +13,18 @@ Jeder Push auf `main` baut die App auf GitHub (macOS, universal: Apple Silicon +
 4. Beim ersten Messen fragt macOS nach **Automation** (Browser steuern) – erlauben.
 
 ## Funktionen
+- **Bestätigungsfenster:** Bei Seiten mit Limit erscheint vor jeder Öffnung ein Fenster („Öffnung 2 von 5 · 3 von 5 Minuten übrig“) mit **OK, entsperren** (optional mit Wartezeit-Countdown). Erst dann zählen Öffnung und Nutzungszeit. Wer länger als 60 s weg war, bestätigt neu.
 - **Zeitfenster** pro Wochentag (auch über Mitternacht), z. B. Mo–Fr 22–07 Uhr.
 - **Tageslimit** (z. B. 10 min), danach bis Mitternacht gesperrt.
 - **Max. Öffnungen/Tag**: die (n+1)-te Öffnung wird blockiert.
 - Menüleisten-Anzeige mit Verbrauch; startet automatisch beim Anmelden.
+
+## Problemlösung
+- **Search/Browser wird nicht erkannt:** Systemeinstellungen › Datenschutz & Sicherheit › **Automation** › FocusLock › Browser einschalten. Nach einem App-Update kann macOS die Erlaubnis zurücksetzen: `tccutil reset AppleEvents de.focuslock.app`, App neu starten, erneut erlauben. Die App zeigt dazu einen orangen Hinweis.
+- Private Fenster von Search sind für Skripte unsichtbar → dort wirkt nur die Hosts-Sperre.
+
+## Chrome/Search-Erweiterung (optional, `extension/`)
+Zusätzlich als Erweiterung nutzbar (gleiche Logik, Bestätigungsseite im Browser). In Search: Einstellungen › Erweiterungen › entpackte Erweiterung laden › Ordner `extension`.
 
 ## Schutz gegen Umgehen
 | Mechanismus | Wirkung |

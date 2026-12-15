@@ -1,0 +1,40 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>FocusLock – Einstellungen</title>
+<link rel="stylesheet" href="style.css"></head>
+<body><div class="wrap">
+  <div class="row"><h1 class="grow">FocusLock</h1><span id="chip" class="chip"></span></div>
+  <p class="mute">Blockiert Webseiten nach Uhrzeit, Tageslimit und Anzahl Öffnungen. Diese Seite ist der einzige Ort, an dem Regeln gelockert werden können – und der ist geschützt.</p>
+  <div id="msg"></div>
+
+  <div class="card" id="unlockCard" hidden>
+    <h2>🔒 Gesperrt</h2>
+    <p class="mute" id="unlockText">Verschärfen (neue Regeln, kleinere Limits) geht immer. Lockern oder löschen braucht Entsperren.</p>
+    <div class="row"><input type="password" id="pw" placeholder="Passwort" autocomplete="off"><button class="primary" id="unlockBtn">Entsperren</button><button id="cancelPending" hidden>Wartezeit abbrechen</button></div>
+    <p class="small mute" id="waitInfo"></p>
+  </div>
+
+  <h2 style="margin-top:26px">Regeln</h2>
+  <div id="rules"></div>
+  <div class="row"><button id="addRule">+ Neue Regel</button>
+    <button id="presetNight">+ Nachtsperre 22–07 Uhr</button>
+    <button id="presetWork">+ Arbeitszeit Mo–Fr 9–17 Uhr</button></div>
+
+  <div class="card" style="margin-top:26px">
+    <h2>Schutz gegen Umgehen</h2>
+    <div class="field"><label>Passwort</label>
+      <div class="row"><input type="password" id="np" placeholder="Neues Passwort" autocomplete="new-password"><input type="password" id="np2" placeholder="Wiederholen" autocomplete="new-password">
+      <button id="rmPw" class="danger" hidden>Passwort entfernen</button></div>
+      <div class="small mute" id="pwState"></div></div>
+    <div class="field"><label>Wartezeit vor dem Entsperren</label>
+      <div class="row"><input type="number" id="delayMin" min="0" max="1440"> Minuten <span class="mute small">(0 = sofort. Mit z. B. 30 min wartest du erst eine halbe Stunde – meist ist der Impuls dann vorbei.)</span></div></div>
+    <div class="field"><label>Entsperrt bleibt für</label>
+      <div class="row"><input type="number" id="windowMin" min="1" max="60"> Minuten</div></div>
+    <div class="field"><label>Verpflichtung <span class="mute">(stärkster Schutz)</span></label>
+      <div class="row"><select id="commit"><option value="0">Keine</option><option value="1">1 Tag</option><option value="3">3 Tage</option><option value="7">7 Tage</option><option value="14">14 Tage</option><option value="30">30 Tage</option></select>
+      <span class="small mute" id="commitState"></span></div>
+      <div class="small mute">Solange die Verpflichtung läuft, sind Regeln nur verschärfbar – auch mit Passwort. Sie kann nicht verkürzt werden.</div></div>
+    <button class="primary" id="saveLock">Schutz speichern</button>
+  </div>
+
+  <div class="sticky row"><button class="primary" id="save">Regeln speichern</button><span class="mute small" id="dirty"></span></div>
+</div>
+<script src="common.js"></script><script src="options.js"></script></body></html>
