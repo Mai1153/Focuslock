@@ -323,7 +323,7 @@ struct AboutView: View {
             Text("• Zeit-Limits und Öffnungen misst diese App über den vordersten Tab von Safari, Chrome, Brave, Edge, Arc, Vivaldi, Opera und Search. Beim ersten Mal fragt macOS nach der Automations-Erlaubnis.")
             Text("• Läuft die App nicht, sind Regeln mit Limits nach ca. 90 Sekunden gesperrt.")
             Text("• Firefox & Co. haben keinen Tab-Zugriff: dort wirken Zeitpläne, aber keine Limits.")
-            Text("• DNS-über-HTTPS im Browser („Sicheres DNS") umgeht die Hosts-Datei – bitte ausschalten.")
+            Text("• DNS-über-HTTPS im Browser („Sicheres DNS”) umgeht die Hosts-Datei – bitte ausschalten.")
             if let f = store.unmeasurableFront { Text("Vorne: \(f) – Nutzung kann nicht gemessen werden.").foregroundColor(.orange) }
             if let h = store.frontHost { Text("Aktueller Tab: \(h)").foregroundColor(.secondary) }
             Spacer()
