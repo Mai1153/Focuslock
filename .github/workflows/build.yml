@@ -11,9 +11,23 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tests (Kernlogik)
-        run: swift test
+        run: |
+          set +e
+          swift test > test.log 2>&1; rc=$?
+          tail -5 test.log
+          if [ $rc -ne 0 ]; then
+            grep -E "error:|failed|Executed" test.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=swift::${l:0:900}"; done
+          fi
+          exit $rc
       - name: App bauen (universal)
-        run: VERSION="1.0.${{ github.run_number }}" ./build.sh
+        run: |
+          set +e
+          VERSION="1.0.${{ github.run_number }}" ./build.sh > build.log 2>&1; rc=$?
+          tail -5 build.log
+          if [ $rc -ne 0 ]; then
+            grep -E "error:|Error|failed" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=build::${l:0:900}"; done
+          fi
+          exit $rc
       - uses: actions/upload-artifact@v4
         with: { name: FocusLock-macOS, path: build/FocusLock-macOS.zip }
       - name: Release "latest" veröffentlichen
