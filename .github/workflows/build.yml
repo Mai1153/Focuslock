@@ -16,7 +16,7 @@ jobs:
           swift test > test.log 2>&1; rc=$?
           tail -5 test.log
           if [ $rc -ne 0 ]; then
-            grep -E "error:|failed|Executed" test.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=swift::${l:0:900}"; done
+            grep -E "^/.*: error:|Executed|failed" test.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=swift::${l:0:900}"; done
           fi
           exit $rc
       - name: App bauen (universal)
@@ -25,7 +25,7 @@ jobs:
           VERSION="1.0.${{ github.run_number }}" ./build.sh > build.log 2>&1; rc=$?
           tail -5 build.log
           if [ $rc -ne 0 ]; then
-            grep -E "error:|Error|failed" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=build::${l:0:900}"; done
+            grep -E "^/.*: error:" build.log | sort -u | head -40 | while IFS= read -r l; do echo "::error title=build::${l:0:900}"; done
           fi
           exit $rc
       - uses: actions/upload-artifact@v4
