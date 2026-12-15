@@ -15,10 +15,12 @@ public struct Rule: Codable, Equatable, Identifiable {
     public var schedules: [Schedule]
     public var dailyMinutes: Double?
     public var maxOpens: Int?
+    /// Wartezeit (Sekunden) auf der Bestätigungsseite, bevor „OK, entsperren“ aktiv wird.
+    public var delaySeconds: Int?
     public init(id: String = UUID().uuidString, name: String, enabled: Bool = true, domains: [String],
-                schedules: [Schedule] = [], dailyMinutes: Double? = nil, maxOpens: Int? = nil) {
+                schedules: [Schedule] = [], dailyMinutes: Double? = nil, maxOpens: Int? = nil, delaySeconds: Int? = nil) {
         self.id = id; self.name = name; self.enabled = enabled; self.domains = domains
-        self.schedules = schedules; self.dailyMinutes = dailyMinutes; self.maxOpens = maxOpens
+        self.schedules = schedules; self.dailyMinutes = dailyMinutes; self.maxOpens = maxOpens; self.delaySeconds = delaySeconds
     }
 }
 
@@ -37,6 +39,8 @@ public struct RuleUsage: Codable, Equatable {
     public var seconds: Double = 0
     public var opens: Int = 0
     public var lastSeen: Double = 0
+    /// Beginn des bestätigten Besuchs (0 = keiner).
+    public var sessionStart: Double = 0
     public init() {}
 }
 
@@ -109,5 +113,6 @@ public struct Response: Codable {
     public var locked: Bool?
     public var state: PublicState?
     public var blocked: [String]?       // Antwort auf "tick": Regeln, die jetzt gesperrt sind
+    public var gate: [String]?          // Antwort auf "tick": Regeln, die erst bestätigt werden müssen
     public init(ok: Bool, error: String? = nil) { self.ok = ok; self.error = error }
 }

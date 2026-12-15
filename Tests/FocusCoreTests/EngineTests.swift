@@ -54,33 +54,47 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(h.contains("youtube.com") && h.contains("www.youtube.com") && h.contains("youtu.be"))
     }
 
-    func testTimeLimit() {
+    func testTimeLimitOnlyCountsInGrantedSession() {
         let e = engine([Rule(id: "a", name: "R", domains: ["reddit.com"], dailyMinutes: 1)])
         var now = t(14, 12)
-        for _ in 0..<59 { now += 1; XCTAssertTrue(e.tick(ruleIds: ["a"], now: now).isEmpty) }
+        let r0 = e.tick(ruleIds: ["a"], now: now)
+        XCTAssertEqual(r0.gate, ["a"], "ohne Bestätigung: Bestätigungsseite")
+        XCTAssertNil(e.state.usage.rules["a"], "ohne Bestätigung keine Zeit gezählt")
+        XCTAssertTrue(e.grant(ruleIds: ["a"], now: now).ok)
+        for _ in 0..<59 { now += 1; let r = e.tick(ruleIds: ["a"], now: now); XCTAssertTrue(r.kick.isEmpty && r.gate.isEmpty) }
         XCTAssertNil(e.status(e.state.rules[0], now: now))
-        now += 1; _ = e.tick(ruleIds: ["a"], now: now)
+        now += 1; XCTAssertEqual(e.tick(ruleIds: ["a"], now: now).kick, ["a"], "Limit erreicht → raus")
         XCTAssertEqual(e.status(e.state.rules[0], now: now)?.reason, .time)
-        XCTAssertEqual(e.tick(ruleIds: ["a"], now: now + 1), ["a"])
-        // nächster Tag: wieder frei
+        e.heartbeat(now + 100)
+        XCTAssertFalse(e.grant(ruleIds: ["a"], now: now + 100).ok, "kein neuer Besuch nach Limit")
         e.rollover(t(15, 8)); e.heartbeat(t(15, 8))
         XCTAssertNil(e.status(e.state.rules[0], now: t(15, 8)))
     }
 
-    func testOpens() {
+    func testOpensNeedConfirmation() {
         let e = engine([Rule(id: "a", name: "R", domains: ["reddit.com"], maxOpens: 2)])
         var now = t(14, 12)
-        _ = e.tick(ruleIds: ["a"], now: now)                 // Öffnung 1
-        now += 5; _ = e.tick(ruleIds: ["a"], now: now)       // gleicher Besuch
+        XCTAssertEqual(e.tick(ruleIds: ["a"], now: now).gate, ["a"])
+        XCTAssertTrue(e.grant(ruleIds: ["a"], now: now).ok)                       // Öffnung 1
+        for _ in 0..<10 { now += 1; XCTAssertTrue(e.tick(ruleIds: ["a"], now: now).gate.isEmpty) }
         XCTAssertEqual(e.state.usage.rules["a"]?.opens, 1)
-        now += 120; _ = e.tick(ruleIds: ["a"], now: now)     // Öffnung 2
+        now += 120                                                                   // weg gewesen
+        XCTAssertEqual(e.tick(ruleIds: ["a"], now: now).gate, ["a"], "nach Pause neue Bestätigung")
+        XCTAssertTrue(e.grant(ruleIds: ["a"], now: now).ok)                       // Öffnung 2
         XCTAssertEqual(e.state.usage.rules["a"]?.opens, 2)
-        XCTAssertNil(e.status(e.state.rules[0], now: now + 5), "im laufenden Besuch noch erlaubt")
+        XCTAssertTrue(e.grant(ruleIds: ["a"], now: now + 1).ok, "im laufenden Besuch kein Doppelzählen")
+        XCTAssertEqual(e.state.usage.rules["a"]?.opens, 2)
         e.heartbeat(now + 100)
         XCTAssertEqual(e.status(e.state.rules[0], now: now + 100)?.reason, .opens, "nach dem Besuch gesperrt")
-        e.heartbeat(now + 300)
-        XCTAssertEqual(e.tick(ruleIds: ["a"], now: now + 300), ["a"], "Öffnung 3 wird rausgeworfen")
-        XCTAssertEqual(e.state.usage.rules["a"]?.opens, 2)
+        XCTAssertEqual(e.tick(ruleIds: ["a"], now: now + 100).kick, ["a"], "Öffnung 3 wird gesperrt")
+        XCTAssertFalse(e.grant(ruleIds: ["a"], now: now + 100).ok)
+        XCTAssertTrue(e.blockedHosts(now: now + 100).contains("reddit.com"))
+    }
+
+    func testScheduleOnlyRuleHasNoGate() {
+        let e = engine([Rule(id: "a", name: "N", domains: ["x.com"], schedules: night)])
+        XCTAssertTrue(e.tick(ruleIds: ["a"], now: t(14, 12)).gate.isEmpty)
+        XCTAssertEqual(e.tick(ruleIds: ["a"], now: t(14, 23)).kick, ["a"])
     }
 
     func testAppOfflineFailClosed() {

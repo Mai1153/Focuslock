@@ -4,7 +4,7 @@ import Foundation
 public final class Engine {
     public var state: PersistedState
     /// So lange nach dem letzten Tick gilt eine Seite noch als „im selben Besuch".
-    public static let sessionGrace: Double = 30
+    public static let sessionGrace: Double = 60
     /// Ohne Meldung der App länger als das → Regeln mit Limits sind gesperrt.
     public static let heartbeatTimeout: Double = 90
     public static let pendingExpire: Double = 600
@@ -31,6 +31,15 @@ public final class Engine {
     public func heartbeat(_ now: Double) { lastHeartbeat = now }
     public func appOnline(_ now: Double) -> Bool { now - lastHeartbeat <= Engine.heartbeatTimeout }
 
+    // MARK: Besuche (Sitzungen)
+    /// Regeln mit Limits oder Wartezeit verlangen vor jeder Öffnung eine Bestätigung.
+    public static func isGated(_ r: Rule) -> Bool { r.dailyMinutes != nil || r.maxOpens != nil || (r.delaySeconds ?? 0) > 0 }
+
+    public func sessionActive(_ r: Rule, now: Double) -> Bool {
+        guard let u = state.usage.rules[r.id] else { return false }
+        return u.sessionStart > 0 && now - u.lastSeen <= Engine.sessionGrace
+    }
+
     // MARK: Status
     public func status(_ r: Rule, now: Double) -> BlockInfo? {
         guard r.enabled else { return nil }
@@ -41,7 +50,7 @@ public final class Engine {
         if let dm = r.dailyMinutes, u.seconds >= dm * 60 {
             return BlockInfo(reason: .time, until: Sched.nextMidnight(after: now))
         }
-        if let mo = r.maxOpens, u.opens >= mo, now - u.lastSeen > Engine.sessionGrace {
+        if let mo = r.maxOpens, u.opens >= mo, !sessionActive(r, now: now) {
             return BlockInfo(reason: .opens, until: Sched.nextMidnight(after: now))
         }
         if (r.dailyMinutes != nil || r.maxOpens != nil) && !appOnline(now) {
@@ -67,29 +76,49 @@ public final class Engine {
     }
 
     // MARK: Tick der App: welche Regeln sind gerade im Vordergrund?
-    /// Gibt die IDs zurück, die der Browser jetzt verlassen muss (gesperrt).
+    public struct TickResult { public var kick: [String] = []; public var gate: [String] = [] }
+
+    /// Zählt Nutzungszeit nur in bestätigten Besuchen. Ohne Besuch: Bestätigung verlangen (gate) oder sperren (kick).
     @discardableResult
-    public func tick(ruleIds: [String], now: Double) -> [String] {
+    public func tick(ruleIds: [String], now: Double) -> TickResult {
         rollover(now)
         heartbeat(now)
-        var kick: [String] = []
+        var out = TickResult()
         for id in ruleIds {
             guard let r = state.rules.first(where: { $0.id == id }), r.enabled else { continue }
-            var u = state.usage.rules[id] ?? RuleUsage()
-            let fresh = now - u.lastSeen > Engine.sessionGrace
-            if fresh {
-                if let mo = r.maxOpens, u.opens >= mo { kick.append(id); continue }
-                u.opens += 1
+            if !Engine.isGated(r) {
+                if let s = status(r, now: now), s.reason == .schedule { out.kick.append(id) }
+                continue
             }
-            if let s = status(r, now: now), s.reason == .schedule || s.reason == .time { kick.append(id) }
-            else {
-                u.seconds += fresh ? 1 : min(1.5, max(0, now - u.lastSeen))
+            if sessionActive(r, now: now) {
+                var u = state.usage.rules[id] ?? RuleUsage()
+                u.seconds += min(1.5, max(0, now - u.lastSeen))
+                u.lastSeen = now
+                state.usage.rules[id] = u
+                if status(r, now: now) != nil { out.kick.append(id) }
+            } else if status(r, now: now) != nil {
+                out.kick.append(id)
+            } else {
+                out.gate.append(id)
             }
-            u.lastSeen = now
-            state.usage.rules[id] = u
-            if let s = status(r, now: now), s.reason == .time || s.reason == .schedule, !kick.contains(id) { kick.append(id) }
         }
-        return kick
+        return out
+    }
+
+    /// „OK, entsperren“: zählt eine Öffnung und startet den Besuch.
+    public func grant(ruleIds: [String], now: Double) -> Response {
+        rollover(now); heartbeat(now)
+        for id in ruleIds {
+            guard let r = state.rules.first(where: { $0.id == id }), r.enabled else { continue }
+            if sessionActive(r, now: now) { continue }
+            if let s = status(r, now: now) {
+                return Response(ok: false, error: "\(r.name) ist gesperrt (\(s.reason.rawValue)).")
+            }
+            var u = state.usage.rules[id] ?? RuleUsage()
+            u.opens += 1; u.sessionStart = now; u.lastSeen = now
+            state.usage.rules[id] = u
+        }
+        return Response(ok: true)
     }
 
     // MARK: Entsperren
@@ -211,6 +240,7 @@ public final class Engine {
             }
             if let d = x.dailyMinutes { if d.isNaN || d < 0 { throw ValidationError(description: "Ungültiges Tageslimit") } }
             if let m = x.maxOpens, m < 0 { throw ValidationError(description: "Ungültige Anzahl Öffnungen") }
+            if let d = x.delaySeconds { x.delaySeconds = min(300, max(0, d)) }
             x.name = String((r.name.isEmpty ? x.domains[0] : r.name).prefix(60))
             return x
         }
@@ -241,8 +271,9 @@ public final class Engine {
         case "getState":
             var r = Response(ok: true); r.state = publicState(now: now); return r
         case "tick":
-            let kick = tick(ruleIds: q.ruleIds ?? [], now: now)
-            var r = Response(ok: true); r.blocked = kick; return r
+            let res = tick(ruleIds: q.ruleIds ?? [], now: now)
+            var r = Response(ok: true); r.blocked = res.kick; r.gate = res.gate; return r
+        case "grant": return grant(ruleIds: q.ruleIds ?? [], now: now)
         case "heartbeat":
             heartbeat(now); return Response(ok: true)
         case "unlock": return unlock(password: q.password, now: now)

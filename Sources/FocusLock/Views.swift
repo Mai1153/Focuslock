@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import FocusCore
 
 let dayNames: [(String, Int)] = [("Mo", 1), ("Di", 2), ("Mi", 3), ("Do", 4), ("Fr", 5), ("Sa", 6), ("So", 0)]
@@ -58,6 +59,16 @@ struct MainView: View {
                     Button("OK") { store.banner = nil }.buttonStyle(.link)
                 }
                 .padding(10).background(Color.secondary.opacity(0.12))
+            }
+            if let issue = store.automationIssue {
+                HStack {
+                    Text(issue).foregroundColor(.orange).font(.callout)
+                    Spacer()
+                    Button("Einstellungen öffnen") {
+                        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(u) }
+                    }
+                }
+                .padding(10).background(Color.orange.opacity(0.12))
             }
             if !store.reachable {
                 InstallView()
@@ -212,6 +223,16 @@ struct RuleCard: View {
                     TextField("", value: Binding(get: { rule.maxOpens ?? 5 }, set: { rule.maxOpens = max(0, $0); onChange() }), format: .number).frame(width: 60)
                 }
             }
+            HStack(spacing: 10) {
+                Toggle("Wartezeit auf Bestätigung", isOn: Binding(get: { (rule.delaySeconds ?? 0) > 0 }, set: { rule.delaySeconds = $0 ? 10 : nil; onChange() }))
+                if (rule.delaySeconds ?? 0) > 0 {
+                    TextField("", value: Binding(get: { rule.delaySeconds ?? 10 }, set: { rule.delaySeconds = min(300, max(1, $0)); onChange() }), format: .number).frame(width: 60)
+                    Text("Sekunden")
+                }
+            }
+            if rule.dailyMinutes != nil || rule.maxOpens != nil || (rule.delaySeconds ?? 0) > 0 {
+                Text("Bei Limits erscheint vor jeder Öffnung ein Fenster mit „OK, entsperren“. Erst dann zählt die Öffnung und die Zeit.").font(.caption).foregroundColor(.secondary)
+            }
             if let s = state, let u = s.usage.rules[rule.id] {
                 Text("Heute: \(Int(u.seconds / 60)) min genutzt · \(u.opens)× geöffnet").font(.caption).foregroundColor(.secondary)
             }
@@ -321,6 +342,7 @@ struct AboutView: View {
             Text("So funktioniert FocusLock").font(.headline)
             Text("• Sperren gelten systemweit für alle Browser (über die Hosts-Datei; ein Hintergrunddienst stellt sie alle 5 Sekunden wieder her).")
             Text("• Zeit-Limits und Öffnungen misst diese App über den vordersten Tab von Safari, Chrome, Brave, Edge, Arc, Vivaldi, Opera und Search. Beim ersten Mal fragt macOS nach der Automations-Erlaubnis.")
+            Text("• Bei Limits erscheint vor jeder Öffnung ein Fenster „OK, entsperren“ – erst dann zählen Öffnung und Zeit. Wer länger als 60 Sekunden weg war, bestätigt erneut.")
             Text("• Läuft die App nicht, sind Regeln mit Limits nach ca. 90 Sekunden gesperrt.")
             Text("• Firefox & Co. haben keinen Tab-Zugriff: dort wirken Zeitpläne, aber keine Limits.")
             Text("• DNS-über-HTTPS im Browser („Sicheres DNS”) umgeht die Hosts-Datei – bitte ausschalten.")

@@ -98,3 +98,53 @@ public enum UnixSocket {
         }
     }
 }
+
+/// Winziger HTTP-Server nur für 127.0.0.1: zeigt die „Gesperrt“-Seite (Safari öffnet file://-Links im Finder).
+public enum LocalHTTP {
+    public static let defaultPort: UInt16 = 47373
+
+    public static let page = """
+    <!doctype html><html lang="de"><head><meta charset="utf-8"><title>Gesperrt – FocusLock</title>
+    <meta name="viewport" content="width=device-width"><style>
+    body{font:16px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:100vh;margin:0;background:#f6f6fb;color:#1b1b2f;text-align:center}
+    @media(prefers-color-scheme:dark){body{background:#0f0f1a;color:#ececf7}}h1{font-size:28px;margin:.2em}p{opacity:.7}.i{font-size:56px}</style></head>
+    <body><div><div class="i">🔒</div><h1>Gesperrt</h1><p id="t">Diese Seite ist gerade gesperrt.</p></div>
+    <script>var n=new URLSearchParams(location.search).get('n');if(n)document.getElementById('t').textContent=n+' ist gerade gesperrt.'</script></body></html>
+    """
+
+    public static func serve(port: UInt16) {
+        #if os(Linux)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        guard fd >= 0 else { return }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard rc == 0 else { close(fd); return }
+        listen(fd, 16)
+        let body = Array(page.utf8)
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let response = Array(head.utf8) + body
+        while true {
+            let c = accept(fd, nil, nil)
+            if c < 0 { continue }
+            var tv = timeval(tv_sec: 2, tv_usec: 0)
+            setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            var buf = [UInt8](repeating: 0, count: 2048)
+            _ = read(c, &buf, buf.count)
+            var off = 0
+            while off < response.count {
+                let n = response.withUnsafeBufferPointer { write(c, $0.baseAddress! + off, response.count - off) }
+                if n <= 0 { break }
+                off += n
+            }
+            close(c)
+        }
+    }
+}

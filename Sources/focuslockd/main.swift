@@ -78,6 +78,9 @@ Thread.detachNewThread {
 
 lock.lock(); applyHosts(force: true); lock.unlock()
 
+// Hinweisseite für gesperrte Tabs (http://127.0.0.1:47373/?n=Name)
+Thread.detachNewThread { LocalHTTP.serve(port: UInt16(env["FOCUSLOCK_PORT"] ?? "") ?? LocalHTTP.defaultPort) }
+
 UnixSocket.serve(path: sockPath) { req in
     lock.lock(); defer { lock.unlock() }
     if req.cmd == "uninstall" {

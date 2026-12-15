@@ -1,7 +1,18 @@
 import AppKit
 import SwiftUI
-import UserNotifications
+import Combine
 import FocusCore
+
+/// Was das schwebende Fenster gerade zeigt.
+struct Prompt: Equatable {
+    enum Kind { case gate, blocked }
+    var kind: Kind
+    var ruleId: String
+    var ruleName: String
+    var bundleID: String
+    var lines: [String]
+    var delay: Int
+}
 
 @MainActor
 final class Store: ObservableObject {
@@ -11,16 +22,18 @@ final class Store: ObservableObject {
     @Published var bannerIsError = false
     @Published var frontHost: String?
     @Published var unmeasurableFront: String?
+    @Published var automationIssue: String?
+    @Published var prompt: Prompt?
 
     private var timer: Timer?
     private var tickBusy = false
-    private var lastNotify: Date = .distantPast
     private var lastRefresh: Date = .distantPast
+    private var cooldown: [String: Date] = [:]
+    private var bag = Set<AnyCancellable>()
 
     func start() {
         guard timer == nil else { return }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { _, _ in }
-        Blocked.writePage()
+        $prompt.removeDuplicates().sink { p in PanelController.shared.present(p, store: self) }.store(in: &bag)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.onTimer() }
         }
@@ -83,42 +96,120 @@ final class Store: ObservableObject {
         }
     }
 
+    // MARK: Bestätigungsfenster
+    /// „OK, entsperren“: zählt eine Öffnung und startet den Besuch.
+    func confirmGate() {
+        guard let p = prompt, p.kind == .gate else { prompt = nil; return }
+        Task {
+            var q = Request(cmd: "grant"); q.ruleIds = [p.ruleId]
+            let r = await call(q)
+            if r?.ok == true { prompt = nil; await refresh() }
+            else { prompt = nil; show(r?.error ?? "Nicht möglich.", error: true) }
+        }
+    }
+
+    /// „Zurück“: Tab verlassen bzw. Browser ausblenden.
+    func dismissAndLeave() {
+        guard let p = prompt else { return }
+        cooldown[p.ruleId] = Date().addingTimeInterval(8)
+        prompt = nil
+        leave(bundleID: p.bundleID)
+    }
+
+    private func leave(bundleID: String) {
+        if Browsers.canRedirect(bundleID) {
+            Task.detached { Browsers.redirectFrontTab(bundleID: bundleID, to: "about:blank") }
+        } else {
+            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.hide()
+        }
+    }
+
     // MARK: Nutzung messen
     private func onTimer() {
         if Date().timeIntervalSince(lastRefresh) > 3 { Task { await refresh() } }
-        guard reachable, let rules = state?.rules, !tickBusy else { return }
+        guard reachable, !tickBusy else { return }
+        let rules = state?.rules ?? []
         tickBusy = true
         Task.detached { [weak self] in
             let front = Browsers.frontmost()
             let frontApp = await MainActor.run { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
             var ids: [String] = []
             var host: String?
-            if let f = front, let h = Browsers.host(of: f.url) {
-                host = h
-                ids = rules.filter { r in r.enabled && r.domains.contains { Domains.matches(host: h, domain: $0) } }.map { $0.id }
+            var bundle: String?
+            var issue: String?
+            switch front {
+            case .page(let b, let url):
+                bundle = b
+                if let h = Browsers.host(of: url) {
+                    host = h
+                    ids = rules.filter { r in r.enabled && r.domains.contains { Domains.matches(host: h, domain: $0) } }.map { $0.id }
+                }
+            case .failed(let b, let name, let code):
+                bundle = b
+                if code == -1743 {
+                    issue = "FocusLock darf \(name) nicht steuern. Systemeinstellungen › Datenschutz & Sicherheit › Automation › FocusLock › \(name) einschalten."
+                }
+            case .notBrowser: break
             }
             var q = Request(cmd: ids.isEmpty ? "heartbeat" : "tick"); q.ruleIds = ids
             let resp = UnixSocket.send(q)
-            let kicked = resp?.blocked ?? []
-            if !kicked.isEmpty, let f = front {
-                Browsers.redirectFrontTab(bundleID: f.bundleID, to: Blocked.pageURL(for: kicked.first!, rules: rules))
-            }
             await MainActor.run {
                 guard let self = self else { return }
-                self.frontHost = host
-                self.unmeasurableFront = (frontApp.map { Browsers.unmeasurable.contains($0) } ?? false) ? frontApp : nil
-                if !kicked.isEmpty { self.notifyBlocked(rules.first { $0.id == kicked.first! }?.name ?? "Seite") }
                 self.tickBusy = false
+                self.handleTick(resp, ids: ids, bundle: bundle, host: host, issue: issue, frontApp: frontApp, rules: rules)
             }
         }
     }
 
-    private func notifyBlocked(_ name: String) {
-        guard Date().timeIntervalSince(lastNotify) > 10 else { return }
-        lastNotify = Date()
-        let c = UNMutableNotificationContent()
-        c.title = "FocusLock"; c.body = "\(name) ist gerade gesperrt."
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+    private func handleTick(_ resp: Response?, ids: [String], bundle: String?, host: String?, issue: String?, frontApp: String?, rules: [Rule]) {
+        frontHost = host
+        automationIssue = issue
+        unmeasurableFront = (frontApp.map { Browsers.unmeasurable.contains($0) } ?? false) ? frontApp : nil
+        guard let resp = resp else { return }
+        let kick = resp.blocked ?? [], gate = resp.gate ?? []
+
+        // Fenster schließen, wenn der Nutzer die Seite verlassen hat (aber nicht, wenn FocusLock selbst vorn ist).
+        if let p = prompt, frontApp != Bundle.main.bundleIdentifier {
+            if !ids.contains(p.ruleId) { prompt = nil }
+            else if p.kind == .gate && !gate.contains(p.ruleId) { prompt = nil }
+        }
+        guard prompt == nil, let b = bundle else { return }
+
+        let now = Date()
+        func ready(_ id: String) -> Bool { (cooldown[id] ?? .distantPast) < now }
+
+        if let id = kick.first(where: ready), let rule = rules.first(where: { $0.id == id }) {
+            cooldown[id] = now.addingTimeInterval(5)
+            if Browsers.canRedirect(b) {
+                let url = Blocked.url(name: rule.name)
+                Task.detached { Browsers.redirectFrontTab(bundleID: b, to: url) }
+            } else {
+                prompt = Prompt(kind: .blocked, ruleId: id, ruleName: rule.name, bundleID: b, lines: [blockedText(for: id)], delay: 0)
+            }
+        } else if let id = gate.first(where: ready), let rule = rules.first(where: { $0.id == id }) {
+            prompt = Prompt(kind: .gate, ruleId: id, ruleName: rule.name, bundleID: b, lines: gateLines(rule), delay: rule.delaySeconds ?? 0)
+        }
+    }
+
+    private func gateLines(_ r: Rule) -> [String] {
+        let u = state?.usage.rules[r.id]
+        var out: [String] = []
+        if let mo = r.maxOpens { out.append("Öffnung \((u?.opens ?? 0) + 1) von \(mo) heute") }
+        if let dm = r.dailyMinutes {
+            let left = max(0, Int(dm) - Int((u?.seconds ?? 0) / 60))
+            out.append("\(left) von \(Int(dm)) Minuten übrig")
+        }
+        return out
+    }
+
+    private func blockedText(for id: String) -> String {
+        guard let b = state?.blocked[id] else { return "Gerade gesperrt." }
+        switch b.reason {
+        case .schedule: return "Zu dieser Zeit gesperrt" + (b.until.map { " – wieder ab \(Fmt.time($0)) Uhr" } ?? "")
+        case .time: return "Tageslimit aufgebraucht – morgen wieder"
+        case .opens: return "Alle Öffnungen für heute verbraucht – morgen wieder"
+        case .appOffline: return "Gesperrt, weil FocusLock nicht lief"
+        }
     }
 }
 
@@ -133,29 +224,12 @@ enum Fmt {
     }
 }
 
-/// Lokale Hinweisseite, auf die gesperrte Tabs umgeleitet werden.
+/// Die Hinweisseite liefert der Daemon auf 127.0.0.1 aus (file:// würde Safari an den Finder geben).
 enum Blocked {
-    static var dir: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FocusLock")
-    }
-    static var file: URL { dir.appendingPathComponent("blocked.html") }
-
-    static func writePage() {
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let html = """
-        <!doctype html><meta charset="utf-8"><title>Gesperrt – FocusLock</title>
-        <style>body{font:16px -apple-system,system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#f6f6fb;color:#1b1b2f;text-align:center}
-        @media(prefers-color-scheme:dark){body{background:#0f0f1a;color:#ececf7}}h1{font-size:28px}p{opacity:.7}</style>
-        <div><div style="font-size:56px">🔒</div><h1>Gesperrt</h1><p id="t"></p></div>
-        <script>const q=new URLSearchParams(location.search);document.getElementById('t').textContent=(q.get('n')||'Diese Seite')+' ist gerade gesperrt.'</script>
-        """
-        try? html.write(to: file, atomically: true, encoding: .utf8)
-    }
-
-    static func pageURL(for ruleId: String, rules: [Rule]) -> String {
-        let name = rules.first { $0.id == ruleId }?.name ?? ""
-        var c = URLComponents(url: file, resolvingAgainstBaseURL: false)!
+    static func url(name: String) -> String {
+        var c = URLComponents()
+        c.scheme = "http"; c.host = "127.0.0.1"; c.port = Int(LocalHTTP.defaultPort); c.path = "/"
         c.queryItems = [URLQueryItem(name: "n", value: name)]
-        return c.url?.absoluteString ?? file.absoluteString
+        return c.url?.absoluteString ?? "about:blank"
     }
 }

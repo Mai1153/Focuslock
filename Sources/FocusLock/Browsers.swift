@@ -25,32 +25,60 @@ enum Browsers {
 
     private static let queue = DispatchQueue(label: "focuslock.applescript")
 
-    private static func run(_ source: String) -> String? {
-        var result: String?
+    /// Ergebnis eines Skriptlaufs: Text oder Fehlernummer (-1743 = keine Automation-Erlaubnis).
+    private static func run(_ source: String) -> (text: String?, error: Int?) {
+        var result: (String?, Int?) = (nil, nil)
         queue.sync {
             var err: NSDictionary?
             guard let script = NSAppleScript(source: source) else { return }
             let out = script.executeAndReturnError(&err)
-            if err == nil { result = out.stringValue }
+            if let e = err { result = (nil, (e["NSAppleScriptErrorNumber"] as? NSNumber)?.intValue ?? -1) }
+            else { result = (out.stringValue, nil) }
         }
         return result
     }
 
-    /// Bundle-ID und URL des vordersten Browsers (nil, wenn vorn kein messbarer Browser ist).
-    static func frontmost() -> (bundleID: String, url: String)? {
-        guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
-              let info = known[id] else { return nil }
-        let src: String
-        switch info.kind {
-        case .safari: src = "tell application id \"\(id)\" to return URL of current tab of front window"
-        case .chromium: src = "tell application id \"\(id)\" to return URL of active tab of front window"
-        case .search: src = "tell application id \"\(id)\" to return URL of current tab of front window"
-        }
-        guard let url = run(src), !url.isEmpty else { return nil }
-        return (id, url)
+    enum Front {
+        case notBrowser
+        case page(bundleID: String, url: String)
+        case failed(bundleID: String, name: String, code: Int?)   // z. B. Automation nicht erlaubt, privates Fenster
     }
 
-    /// Tab auf eine Hinweisseite umleiten (nur wo der Browser das per Skript erlaubt).
+    /// Der vorderste Browser und die Adresse seines vordersten Tabs.
+    static func frontmost() -> Front {
+        guard let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+              let info = known[id] else { return .notBrowser }
+        let src: String
+        switch info.kind {
+        case .safari:
+            src = "tell application id \"\(id)\" to return URL of current tab of front window"
+        case .chromium:
+            src = "tell application id \"\(id)\" to return URL of active tab of front window"
+        case .search:
+            // Search: erstes Fenster mit sichtbarem (nicht privatem) Tab; kleine Fenster/Einstellungen überspringen.
+            src = """
+            tell application id "\(id)"
+              repeat with w in windows
+                try
+                  set t to current tab of w
+                  if t is not missing value then return URL of t
+                end try
+              end repeat
+            end tell
+            return ""
+            """
+        }
+        let r = run(src)
+        if let u = r.text, !u.isEmpty { return .page(bundleID: id, url: u) }
+        return .failed(bundleID: id, name: info.name, code: r.error)
+    }
+
+    static func canRedirect(_ bundleID: String) -> Bool {
+        guard let k = known[bundleID]?.kind else { return false }
+        return k == .safari || k == .chromium
+    }
+
+    /// Tab auf eine Adresse umleiten (nur wo der Browser das per Skript erlaubt). Nie file:// verwenden – Safari reicht das an den Finder weiter.
     static func redirectFrontTab(bundleID: String, to url: String) {
         guard let info = known[bundleID] else { return }
         let u = url.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
