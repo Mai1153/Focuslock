@@ -1,0 +1,47 @@
+# FocusLock für macOS
+
+Eine ScreenZen-artige App für den Mac, die **in allen Browsern** Webseiten sperrt – nach Uhrzeit, Tageslimit und Anzahl der Öffnungen – und schwer zu umgehen ist.
+
+## Download
+Jeder Push auf `main` baut die App auf GitHub (macOS, universal: Apple Silicon + Intel):
+**[Releases › „FocusLock (neuester Build)"](../../releases/latest)** → `FocusLock-macOS.zip`
+
+1. ZIP entpacken, `FocusLock.app` nach *Programme* ziehen.
+2. Erster Start: **Rechtsklick › Öffnen** (die App ist ad-hoc signiert, nicht notarisiert).
+   Falls macOS sie trotzdem blockiert: `xattr -dr com.apple.quarantine /Applications/FocusLock.app`
+3. „Schutz installieren" klicken (einmalig Mac-Passwort) – installiert den Hintergrunddienst.
+4. Beim ersten Messen fragt macOS nach **Automation** (Browser steuern) – erlauben.
+
+## Funktionen
+- **Zeitfenster** pro Wochentag (auch über Mitternacht), z. B. Mo–Fr 22–07 Uhr.
+- **Tageslimit** (z. B. 10 min), danach bis Mitternacht gesperrt.
+- **Max. Öffnungen/Tag**: die (n+1)-te Öffnung wird blockiert.
+- Menüleisten-Anzeige mit Verbrauch; startet automatisch beim Anmelden.
+
+## Schutz gegen Umgehen
+| Mechanismus | Wirkung |
+|---|---|
+| Root-Daemon (LaunchDaemon, `KeepAlive`) | Läuft als root; Regeln & Passwort-Hash liegen in `/Library/Application Support/FocusLock` (nur root). Ein normaler Benutzer kann ihn nicht beenden. |
+| Hosts-Sperre alle 5 s erzwungen | Manuelle Änderungen an `/etc/hosts` werden zurückgesetzt. Wirkt in jedem Browser. |
+| **Verschärfen immer, Lockern nur nach Entsperren** | Neue Regeln/kleinere Limits sofort; Löschen, Deaktivieren, größere Limits, weniger Sperrzeit brauchen Entsperren. |
+| Passwort (PBKDF2-SHA256) | 5 Fehlversuche → 15 min Sperre. |
+| Wartezeit | z. B. 30 min zwischen „Entsperren" und tatsächlichem Zugriff. |
+| Verpflichtung (1–30 Tage) | Regeln nur verschärfbar, auch mit Passwort; verhindert auch das Deinstallieren über die App. |
+| Fail-closed | Regeln mit Limits sperren, wenn die App >90 s nichts meldet (App beenden hilft nicht). |
+| Uhr läuft nie rückwärts | Zurückstellen der Systemzeit bringt nichts. |
+
+## Grenzen (ehrlich)
+- **Admin-Konto = Hintergrunddienst entfernbar** (`sudo`). Wirklich fest wird es mit einem Standard-Benutzerkonto, dessen Admin-Passwort jemand anderes kennt.
+- Hosts-Dateien kennen **keine Wildcards**: Subdomains außer den üblichen (`www.`, `m.`, … plus eine kleine Liste für YouTube, X, Reddit, …) trägst du bei Bedarf als eigene Zeile ein (z. B. `old.reddit.com`).
+- **DNS-über-HTTPS / iCloud Privat-Relay / VPN** im Browser umgehen die Hosts-Datei → ausschalten.
+- **Zeit und Öffnungen** werden über den vordersten Tab gemessen (AppleScript): Safari, Chrome, Brave, Edge, Arc, Vivaldi, Opera, Chromium, [Search](https://github.com/driceroland/Search). **Firefox/Tor/Zen** haben keinen Tab-Zugriff → dort nur Zeitpläne. Private Fenster von Search sind für Skripte unsichtbar (die Hosts-Sperre greift trotzdem).
+- Umleitung auf eine Hinweisseite geht in Safari/Chromium-Browsern; in Search und anderen gibt es nur Benachrichtigung + Hosts-Sperre (Seite lädt nicht neu).
+
+## Entwickeln
+```bash
+swift test        # Kernlogik (läuft auch unter Linux)
+./build.sh        # baut build/FocusLock.app + ZIP (macOS)
+```
+- `Sources/FocusCore` – Regeln, Zeitpläne, Limits, Passwort/Entsperren, Hosts, Socket-Protokoll
+- `Sources/focuslockd` – Root-Daemon (Unix-Socket `/var/run/focuslock.sock`)
+- `Sources/FocusLock` – SwiftUI-App (Menüleiste + Fenster), Tab-Messung, Installer
